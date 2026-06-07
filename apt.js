@@ -895,6 +895,9 @@
     var code = EBIRD_CODES[sci];
     return code ? 'https://ebird.org/species/' + code : 'https://ebird.org/explore';
   }
+  function aabUrl(com) {
+    return 'https://www.allaboutbirds.org/guide/' + com.replace(/'/g, '').replace(/ /g, '_') + '/';
+  }
 
   var ICON_PLAY = '<svg viewBox="0 0 12 12" fill="currentColor"><path d="M3 2 L10 6 L3 10 Z"/></svg>';
   var ICON_PAUSE = '<svg viewBox="0 0 12 12" fill="currentColor"><rect x="3" y="2" width="2.5" height="8"/><rect x="6.5" y="2" width="2.5" height="8"/></svg>';
@@ -973,6 +976,7 @@
         +     '</button>'
         +     '<a class="chip ext" href="' + wikiUrl(s.sci) + '" target="_blank" rel="noopener" aria-label="Wikipedia">wiki</a>'
         +     '<a class="chip ext" href="' + ebirdUrl(s.sci) + '" target="_blank" rel="noopener" aria-label="eBird">ebird</a>'
+        +     '<a class="chip ext" href="' + aabUrl(s.com) + '" target="_blank" rel="noopener" aria-label="All About Birds">aab</a>'
         +   '</div>'
         + '</article>';
     }).join('');
@@ -1486,6 +1490,7 @@
     document.getElementById('modalRecCount').textContent = '';
     document.getElementById('modalWiki').href = wikiUrl(sci);
     document.getElementById('modalEbird').href = ebirdUrl(sci);
+    document.getElementById('modalAab').href = 'https://www.allaboutbirds.org/guide/';
 
     var sourceCard = atlasGridEl
       ? atlasGridEl.querySelector('.bird-card[data-sci="' + sci.replace(/"/g, '\"') + '"]')
@@ -1523,6 +1528,7 @@
       var sciName = s.scientific_name || sci;
       var comName = s.common_name || sci;
       document.getElementById('modalCommon').textContent = comName;
+      document.getElementById('modalAab').href = aabUrl(comName);
       document.getElementById('modalAllTime').textContent = fmtN(+s.count || 0);
       var winRow = ((DATA.recent && DATA.recent.species) || []).filter(function (x) { return x.sci === sci; })[0];
       document.getElementById('modalWindow').textContent = fmtN(winRow ? +winRow.n : 0);
