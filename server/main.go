@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"log"
 	"net"
 	"net/http"
@@ -15,6 +16,8 @@ func main() {
 	socketPath := getEnv("SOCKET_PATH", "/tmp/birdnet-collage.sock")
 	backendURL := getEnv("BIRDNET_GO_URL", "http://localhost:8080")
 	staticDir := getEnv("STATIC_DIR", ".")
+	basicUser := getEnv("BASIC_AUTH_USER", "birdnet")
+	basicPass := getEnv("BASIC_AUTH_PASS", "")
 
 	absDir, err := filepath.Abs(staticDir)
 	if err != nil {
@@ -60,6 +63,13 @@ func main() {
 		http.ServeFile(w, r, p)
 	}))
 
+	// Optional basic-auth wrapper
+	var handler http.Handler = mux
+	if basicPass != "" {
+		handler = basicAuth(basicUser, basicPass, mux)
+		log.Printf("Basic auth enabled (user: %s)", basicUser)
+	}
+
 	// start UDS
 	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("Warning: could not remove old socket %s: %v", socketPath, err)
@@ -82,20 +92,20 @@ func main() {
 	log.Printf("Listening on Unix socket: %s", socketPath)
 
 	go func() {
-		if err := http.Serve(udsListener, mux); err != nil {
+		if err := http.Serve(udsListener, handler); err != nil {
 			log.Fatalf("UDS server error: %v", err)
 		}
 	}()
 
-	// Optional TCP listener (debug / local testing only — do not expose publicly)
+	// Optional TCP listener (debug / local testing only)
 	if tcpAddr := os.Getenv("LISTEN_TCP"); tcpAddr != "" {
 		tcpListener, err := net.Listen("tcp", tcpAddr)
 		if err != nil {
 			log.Fatalf("Failed to listen on TCP %s: %v", tcpAddr, err)
 		}
-		log.Printf("⚠  Debug TCP listener on %s", tcpAddr)
+		log.Printf("Debug TCP listener on %s", tcpAddr)
 		go func() {
-			if err := http.Serve(tcpListener, mux); err != nil {
+			if err := http.Serve(tcpListener, handler); err != nil {
 				log.Fatalf("TCP server error: %v", err)
 			}
 		}()
@@ -109,4 +119,20 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// basicAuth wraps handler with HTTP Basic Authentication.
+func basicAuth(user, pass string, next http.Handler) http.Handler {
+	realm := "birdnet collage"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok ||
+			subtle.ConstantTimeCompare([]byte(u), []byte(user)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="`+realm+`"`)
+			http.Error(w, "401 unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
