@@ -43,8 +43,8 @@
     bngFetch('/api/v2/detections?species=' + encodeURIComponent(sci) + '&limit=1&sortBy=date_desc')
       .then(function (res) {
         var url = null;
-        if (res.data && res.data.length && res.data[0].clipName) {
-          url = BN + '/api/v2/media/audio/' + encodeURIComponent(res.data[0].clipName);
+        if (res.data && res.data.length && res.data[0].id) {
+          url = BN + '/api/v2/audio/' + res.data[0].id;
         }
         _audioUrlCache[sci] = url;
         var cbs = _pendingAudioResolve[sci] || [];
@@ -1546,8 +1546,8 @@
       document.getElementById('modalRecCount').textContent = dets.length + ' captured';
       document.getElementById('modalRecordings').innerHTML = dets.length
         ? dets.map(function (d) {
-            var clipName = d.clipName || '';
-            return '<li class="rec-row" data-file="' + clipName + '" data-date="' + (d.date || '') + '">'
+            var detId = d.id || '';
+            return '<li class="rec-row" data-file="' + detId + '" data-date="' + (d.date || '') + '">'
               + '<button class="play" type="button" aria-label="play">' + ICON_PLAY + '</button>'
               + '<span class="when">' + fmtRecTime(d.date, d.time) + '<small>' + fmtDateLine(d.date, d.time) + '</small></span>'
               + '<span class="conf">' + ((+d.confidence || 0) * 100).toFixed(0) + '%</span>'
@@ -1907,7 +1907,7 @@
     }
     var ctx = getSpecCtx();
     if (!ctx) { fail('WebAudio not available'); return; }
-    var audioUrl = BN + '/api/v2/media/audio/' + encodeURIComponent(file);
+    var audioUrl = BN + '/api/v2/audio/' + encodeURIComponent(file);
     fetch(audioUrl)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1954,7 +1954,7 @@
       prow.classList.add('expanded');
       ensureSpectroImage(prow);
       var strip = prow.querySelector('.rec-spectro');
-      var audio = new Audio(BN + '/api/v2/media/audio/' + encodeURIComponent(pfile));
+      var audio = new Audio(BN + '/api/v2/audio/' + encodeURIComponent(pfile));
       modalAudio = audio;
       audio.addEventListener('loadedmetadata', function () {
         strip.classList.add('armed');
