@@ -216,17 +216,21 @@
   // ---- Raster-bitmask collage ----
   var collage = document.getElementById('collage');
   var DIMS = {};
+
   var MASKS = {};
 
+  var EBIRD_CODES = {};
   // Load DIMS + MASKS from external JSON
   function loadCollageData(callback) {
     if (Object.keys(DIMS).length && Object.keys(MASKS).length) { if (callback) callback(); return; }
     Promise.all([
       fetch("./dims.json", { cache: "no-store" }).then(function (r) { return r.json(); }),
       fetch("./masks.json", { cache: "no-store" }).then(function (r) { return r.json(); }),
+      fetch("./ebird_codes.json", { cache: "no-store" }).then(function (r) { return r.json(); }),
     ]).then(function (parts) {
       DIMS = parts[0];
       MASKS = parts[1];
+      EBIRD_CODES = parts[2];
       if (callback) callback();
     }).catch(function () {
       if (callback) callback();
@@ -884,21 +888,6 @@
   }
 
   // ---- Atlas ----
-  var EBIRD_CODES = {
-    'Calypte anna':           'annhum',
-    'Passer domesticus':      'houspa',
-    'Haemorhous mexicanus':   'houfin',
-    'Turdus migratorius':     'amerob',
-    'Zenaida macroura':       'moudov',
-    'Spinus psaltria':        'lesgol',
-    'Zonotrichia leucophrys': 'whcspa',
-    'Aphelocoma californica': 'cascj1',
-    'Mimus polyglottos':      'normoc',
-    'Sayornis nigricans':     'blkpho',
-    'Larus occidentalis':     'wegull',
-    'Corvus brachyrhynchos':  'amecro'
-  };
-
   function wikiUrl(sci) {
     return 'https://en.wikipedia.org/wiki/' + encodeURIComponent(sci.replace(/ /g, '_'));
   }
