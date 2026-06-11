@@ -61,7 +61,11 @@
 
     <!-- ========== View 2 - Stats ========== -->
     <section class="view" id="v1" aria-label="Stats">
-      <div class="stats-grid">
+      <div class="seg" id="statsTabs" role="tablist" style="margin:0 auto 8px;display:table">
+        <button type="button" data-stats-tab="grid" role="tab">Summary</button>
+        <button type="button" data-stats-tab="heatmap" aria-current="true" role="tab">Hourly</button>
+      </div>
+      <div class="stats-grid" id="statsGrid">
         <div class="stats-timeline" id="statsTimeline">
           <!-- Editorial detection timeline. Each column = one species
                from the current time window. The black square's vertical
@@ -86,6 +90,9 @@
             <ol id="statsFirstSeen"></ol>
           </div>
         </aside>
+      </div>
+      <div class="stats-heatmap" id="statsHeatmap">
+        <div class="heatmap-wrap" id="heatmapWrap"></div>
       </div>
     </section>
 

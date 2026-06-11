@@ -31,12 +31,17 @@
     var start = new Date(now.getTime() - hours * 3600000);
     return {
       all: false,
-      start_date: start.toISOString().slice(0, 10),
-      end_date: now.toISOString().slice(0, 10),
+    start_date: fmtDate(start),
+    end_date: fmtDate(now),
     };
   }
 
-  function fmtDate(d) { return d.toISOString().slice(0, 10); }
+  function fmtDate(d) {
+    var y = d.getFullYear();
+    var m = d.getMonth() + 1;
+    var dd = d.getDate();
+    return y + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
+  }
 
   // Translate birdnet-go species summary rows to AvianVisitors format
   function toAVSpecies(s) {
@@ -743,8 +748,8 @@
     for (var i = 0; i < days; i++) {
       var d = new Date(today);
       d.setDate(today.getDate() - (days - 1 - i));
-      var key = d.toISOString().slice(0, 10);
-      if (byDate[key]) {
+    var key = fmtDate(d);
+    if (byDate[key]) {
         out[i].detections = +byDate[key].detections || 0;
         out[i].species    = +byDate[key].species    || 0;
       }
@@ -913,6 +918,87 @@
           return liRow(label, s.com, '', s.sci);
         }).join('')
       : liRow('-', 'no detections yet', '');
+  }
+
+  (function wireStatsTabs() {
+    var tabs = document.getElementById('statsTabs');
+    var grid = document.getElementById('statsGrid');
+    var heatmap = document.getElementById('statsHeatmap');
+    if (!tabs || !grid || !heatmap) return;
+    var active = tabs.querySelector('button[aria-current="true"]');
+    if (active && active.getAttribute('data-stats-tab') === 'heatmap') {
+      grid.style.display = 'none';
+      heatmap.style.display = 'block';
+    } else {
+      heatmap.style.display = 'none';
+    }
+    tabs.addEventListener('click', function (ev) {
+      var b = ev.target.closest('button');
+      if (!b) return;
+      var tab = b.getAttribute('data-stats-tab');
+      tabs.querySelectorAll('button').forEach(function (x) {
+        x.setAttribute('aria-current', x === b ? 'true' : 'false');
+      });
+      if (tab === 'heatmap') {
+        grid.style.display = 'none';
+        heatmap.style.display = 'block';
+      } else {
+        grid.style.display = '';
+        heatmap.style.display = 'none';
+      }
+    });
+  })();
+
+  function renderHourHeatmap() {
+    var wrap = document.getElementById('heatmapWrap');
+    if (!wrap) return;
+    var hm = DATA.heatmap;
+    if (!hm || !hm.length) {
+      wrap.innerHTML = '<div class="heatmap-empty">no detections today</div>';
+      return;
+    }
+    var maxCount = 0;
+    hm.forEach(function (s) {
+      s.hours.forEach(function (c) { if (c > maxCount) maxCount = c; });
+    });
+    maxCount = Math.max(maxCount, 1);
+    var weather = DATA.weather || {};
+    var html = '<table class="heatmap-table"><thead>';
+    html += '<tr class="heatmap-weather"><th></th>';
+    for (var h = 0; h < 24; h++) {
+      var w = weather[h];
+      if (w) {
+        html += '<th><img class="weather-icon" src="assets/weather/' + w.icon + '@2x.png" alt="' + w.desc + '" title="' + w.desc + '"></th>';
+      } else {
+        html += '<th></th>';
+      }
+    }
+    html += '</tr><tr><th></th>';
+    for (var h = 0; h < 24; h++) {
+      html += '<th>' + h + '</th>';
+    }
+    html += '</tr></thead><tbody>';
+    hm.forEach(function (s) {
+      html += '<tr class="heatmap-row" data-sci="' + s.sci.replace(/"/g, '&quot;') + '">'
+        + '<td class="heatmap-name">'
+        + '<span class="com">' + s.com + '</span>'
+        + '<span class="sci">' + s.sci + '</span>'
+        + '</td>';
+      s.hours.forEach(function (c) {
+        var pct = c / maxCount;
+        var bg = '';
+        var txt = '';
+        if (c > 0) {
+          var a = 0.08 + pct * 0.6;
+          bg = 'rgba(74,63,49,' + a.toFixed(3) + ')';
+          txt = c;
+        }
+        html += '<td style="background:' + bg + '">' + txt + '</td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+    wrap.innerHTML = html;
   }
 
   // ---- Atlas ----
@@ -1141,11 +1227,13 @@
     renderStatsLists();
     drawHistograms(animate);
     renderAtlas(animate);
+    renderHourHeatmap();
   }
   function renderTimeIndependent(animate) {
     renderStatsLists();
     drawHistograms(animate);
     renderAtlas(animate);
+    renderHourHeatmap();
   }
 
   function refreshRecent(animate) {
@@ -1248,12 +1336,71 @@
           .then(function (data) { return { hours: forHours, species: data.map(toAVSpecies) }; })
           .catch(function () { return null; });
       })(),
+
+      // heatmap: detections today grouped by species and hour
+      (function () {
+        var today = todayStr();
+        return bngFetch('/api/v2/detections?date=' + today)
+          .then(function (first) {
+            var total = first.total || 0;
+            var limit = first.limit || 100;
+            var pages = [];
+            pages.push(first);
+            if (total > limit) {
+              var offsets = [];
+              for (var o = limit; o < total; o += limit) offsets.push(o);
+              return Promise.all(offsets.map(function (o) {
+                return bngFetch('/api/v2/detections?date=' + today + '&offset=' + o)
+                  .catch(function () { return { data: [] }; });
+              })).then(function (more) {
+                return pages.concat(more);
+              });
+            }
+            return pages;
+          })
+          .then(function (allPages) {
+            var bySci = {};
+            allPages.forEach(function (p) {
+              (p.data || []).forEach(function (d) {
+                var sci = d.scientificName;
+                if (!sci) return;
+                if (!bySci[sci]) bySci[sci] = { sci: sci, com: d.commonName || sci, hours: new Array(24).fill(0) };
+                var hr = parseInt(d.time, 10);
+                if (!isNaN(hr) && hr >= 0 && hr < 24) bySci[sci].hours[hr]++;
+              });
+            });
+            var list = Object.keys(bySci).map(function (k) { return bySci[k]; });
+            list.sort(function (a, b) {
+              var ta = a.hours.reduce(function (s, c) { return s + c; }, 0);
+              var tb = b.hours.reduce(function (s, c) { return s + c; }, 0);
+              return tb - ta;
+            });
+            return list;
+          });
+      })(),
+
+      // weather: hourly icons for today
+      bngFetch('/api/v2/weather/hourly/' + todayStr())
+        .then(function (res) {
+          var byHour = {};
+          (res.data || []).forEach(function (w) {
+            var hr = parseInt(w.time, 10);
+            if (!isNaN(hr) && hr >= 0 && hr < 24) {
+              var sfx = (w.weather_desc || '').indexOf('_night') !== -1 ? 'n' : 'd';
+              byHour[hr] = { icon: w.weather_icon + sfx, desc: w.weather_desc };
+            }
+          });
+          return byHour;
+        })
+        .catch(function () { return {}; }),
     ]).then(function (parts) {
       DATA.stats = parts[0];
       DATA.lifelist = parts[1];
       DATA.timeseries = parts[2];
       DATA.firstseen = parts[3];
       if (forHours === currentHours && parts[4]) DATA.recent = parts[4];
+      DATA.heatmap = parts[5];
+      DATA.weather = parts[6];
       // Compute total detections from lifelist counts
       if (DATA.stats && DATA.lifelist && DATA.lifelist.species) {
         DATA.stats.totals.detections = DATA.lifelist.species.reduce(function (sum, s) { return sum + (+s.n || 0); }, 0);
@@ -2134,8 +2281,10 @@
       if (ev.target.closest('.actions, .spectro-wrap')) return;
       return jumpToSci(card.dataset.sci);
     }
-    var row = ev.target.closest('li[data-sci]');
-    if (row) return jumpToSci(row.dataset.sci);
+    var liRow = ev.target.closest('li[data-sci]');
+    if (liRow) return jumpToSci(liRow.dataset.sci);
+    var heatRow = ev.target.closest('tr[data-sci]');
+    if (heatRow) return openDetailModal(heatRow.dataset.sci);
     var tlCol = ev.target.closest('.stats-tl-col[data-sci]');
     if (tlCol) return jumpToSci(tlCol.dataset.sci);
   });

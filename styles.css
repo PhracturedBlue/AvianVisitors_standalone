@@ -95,7 +95,7 @@
   .view  { flex: 0 0 100%; height: 100%; overflow: auto; padding: 8px 56px 132px; position: relative; }
   /* Collage and stats views both fit the viewport (no scroll). Atlas
      keeps normal scroll. */
-  .view#v0, .view#v1 { overflow: hidden; padding: 8px 32px 88px; }
+  .view#v0, .view#v1 { overflow-y: auto; padding: 8px 32px 88px; }
   .view#v0 { display: flex; }
   .view#v1 { display: flex; flex-direction: column; }
   @media (max-width: 700px) { .view { padding: 8px 18px 132px; } .view#v0, .view#v1 { padding: 8px 16px 88px; } }
@@ -1584,3 +1584,59 @@
  * See avian/forwarding/. */
 body.av-local #dd-locked { display: none; }
 body.av-local #dd-items  { display: block; }
+
+#statsHeatmap { display: none; }
+
+/* ============ Stats heatmap ============ */
+.stats-heatmap {
+  margin: 32px 0 0;
+  padding: 0 16px;
+}
+.stats-heatmap h3 {
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  margin: 0 0 8px;
+}
+.heatmap-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.heatmap-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.heatmap-table th {
+  font-weight: normal;
+  color: var(--ink-soft);
+  text-align: center;
+  min-width: 24px;
+  padding: 0 2px 4px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.02em;
+  font-size: 10px;
+}
+.heatmap-table td {
+  padding: 2px 4px;
+  text-align: center;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.02em;
+  font-size: 11px;
+  border: 1px solid var(--hairline);
+}
+.heatmap-row[data-sci] { cursor: pointer; }
+.heatmap-row[data-sci]:hover { background: var(--paper-2); }
+.heatmap-name { text-align: left; white-space: nowrap; padding-right: 10px; }
+.heatmap-name .com { display: block; font: 12px/1.3 ui-serif, Georgia, serif; color: var(--ink); font-weight: 600; }
+.heatmap-name .sci { display: block; font: italic 10px/1.2 ui-serif, Georgia, serif; color: var(--ink-soft); }
+.heatmap-empty {
+  color: var(--ink-soft);
+  font-size: 12px;
+  padding: 12px 0;
+}
+.heatmap-weather th { vertical-align: bottom; padding-bottom: 0; }
+.weather-icon { width: 20px; height: 20px; display: block; margin: 0 auto; }
