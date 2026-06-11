@@ -7,6 +7,23 @@
     return fetchJson(BN + path);
   }
 
+  // ---- JWT auth ----
+  var __token = (function () {
+    try { var t = localStorage.getItem('bird:token'); return t || null; } catch (e) { return null; }
+  })();
+  function audioApiUrl(id) {
+    var u = BN + '/api/v2/audio/' + encodeURIComponent(id) + (__token ? '?token=' + encodeURIComponent(__token) : '');
+    console.debug('[jwt] audioApiUrl:', u, 'BN:', BN, 'has_token:', !!__token);
+    return u;
+  }
+
+  function storeToken(t) {
+    __token = t;
+    try { if (t) localStorage.setItem('bird:token', t); else localStorage.removeItem('bird:token'); } catch (e) {}
+  }
+  function clearToken() { storeToken(null); }
+  function isUnlocked() { return !!__token; }
+
   // Convert hours to birdnet-go date range params
   function dateRangeForHours(hours) {
     if (hours >= 1000000) return { all: true, start_date: null, end_date: null };
@@ -44,7 +61,7 @@
       .then(function (res) {
         var url = null;
         if (res.data && res.data.length && res.data[0].id) {
-          url = BN + '/api/v2/audio/' + res.data[0].id;
+          url = audioApiUrl(res.data[0].id);
         }
         _audioUrlCache[sci] = url;
         var cbs = _pendingAudioResolve[sci] || [];
@@ -703,8 +720,19 @@
   var speciesTotals = {};
 
   function fetchJson(url) {
-    return fetch(url, { cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); });
+    var opts = { cache: 'no-store' };
+    if (__token) {
+      opts.headers = { 'Authorization': 'Bearer ' + __token };
+    }
+    return fetch(url, opts)
+      .then(function (r) {
+        if (r.status === 401) {
+          clearToken();
+          showLocked();
+          return Promise.reject(401);
+        }
+        return r.ok ? r.json() : Promise.reject(r.status);
+      });
   }
 
   function backfillDaily(daily, days) {
@@ -1236,7 +1264,70 @@
     });
   }
 
-  loadCollageData(function () { refreshAll(true); });
+  // ---- Menu elements ----
+  var dd = document.getElementById('menu-dd');
+  var menuBtn = document.getElementById('menuBtn');
+  var locked  = document.getElementById('dd-locked');
+  var items   = document.getElementById('dd-items');
+
+  // ---- JWT auth: show/hide locked state ----
+  var lockHint = document.getElementById('lockHint');
+  var unlockForm = document.getElementById('unlockForm');
+  var lockPass = document.getElementById('lockPass');
+
+  function showLocked() {
+    stopPolling();
+    locked.style.display = 'block';
+    items.style.display = 'none';
+    if (lockHint) lockHint.textContent = 'enter password to unlock tools.';
+  }
+  function showUnlocked() {
+    locked.style.display = 'none';
+    items.style.display = 'block';
+  }
+
+  function unlockWithToken(token) {
+    storeToken(token);
+    showUnlocked();
+    refreshAll(true);
+    startPolling();
+  }
+
+  if (unlockForm) {
+    unlockForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var pwd = lockPass ? lockPass.value : '';
+      if (!pwd) return;
+      if (lockHint) lockHint.textContent = 'checking...';
+      fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd }),
+      }).then(function (r) {
+        if (!r.ok) {
+          if (lockHint) lockHint.textContent = 'wrong password';
+          return Promise.reject(r.status);
+        }
+        return r.json();
+      }).then(function (data) {
+        if (data && data.token) {
+          lockPass.value = '';
+          unlockWithToken(data.token);
+        }
+      }).catch(function () {
+        if (lockHint) lockHint.textContent = 'wrong password';
+      });
+    });
+  }
+
+  // ---- Init ----
+  loadCollageData(function () {
+    refreshAll(true).then(function () {
+      startPolling();
+    }, function () {
+      if (!isUnlocked()) showLocked();
+    });
+  });
 
   winBtns.forEach(function (b) {
     b.addEventListener('click', function () { refreshRecent(true); });
@@ -1248,7 +1339,7 @@
     stopPolling();
     pollTimer = setInterval(function () {
       if (document.hidden) return;
-      refreshAll();
+      if (isUnlocked()) refreshAll();
     }, POLL_MS);
   }
   function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
@@ -1256,17 +1347,12 @@
     if (document.hidden) {
       stopPolling();
     } else {
-      refreshAll();
+      if (isUnlocked()) refreshAll();
       startPolling();
     }
   });
-  startPolling();
 
   // ---- Menu dropdown ----
-  var dd = document.getElementById('menu-dd');
-  var menuBtn = document.getElementById('menuBtn');
-  var locked  = document.getElementById('dd-locked');
-  var items   = document.getElementById('dd-items');
   function openDd()  { dd.classList.add('open'); dd.setAttribute('aria-hidden','false'); }
   function closeDd() { dd.classList.remove('open'); dd.setAttribute('aria-hidden','true'); }
   function toggleDd(){ dd.classList.contains('open') ? closeDd() : openDd(); }
@@ -1274,10 +1360,8 @@
   document.addEventListener('click', function (e) { if (!dd.contains(e.target) && e.target !== menuBtn) closeDd(); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDd(); });
 
-  // Render simplified drawer: theme toggle + links
-  (function renderSimpleMenu() {
-    locked.style.display = 'none';
-    items.classList.add('show');
+  // Render drawer contents: theme toggle + links
+  (function renderMenu() {
     var linkToBN = BN ? '<a class="ext" href="' + BN + '/ui/dashboard" target="_blank" rel="noopener"><span>BirdNET-Go UI</span></a>' : '';
     items.innerHTML =
       '<div class="menu-links">'
@@ -1902,7 +1986,7 @@
     }
     var ctx = getSpecCtx();
     if (!ctx) { fail('WebAudio not available'); return; }
-    var audioUrl = BN + '/api/v2/audio/' + encodeURIComponent(file);
+    var audioUrl = audioApiUrl(file);
     fetch(audioUrl)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1949,7 +2033,7 @@
       prow.classList.add('expanded');
       ensureSpectroImage(prow);
       var strip = prow.querySelector('.rec-spectro');
-      var audio = new Audio(BN + '/api/v2/audio/' + encodeURIComponent(pfile));
+      var audio = new Audio(audioApiUrl(pfile));
       modalAudio = audio;
       audio.addEventListener('loadedmetadata', function () {
         strip.classList.add('armed');

@@ -2,6 +2,8 @@ package main
 
 import (
 	"crypto/subtle"
+	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -10,14 +12,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+var (
+	jwtSecret    []byte
+	authPassword string
+	jwtDebug     bool
 )
 
 func main() {
 	socketPath := getEnv("SOCKET_PATH", "/tmp/birdnet-collage.sock")
 	backendURL := getEnv("BIRDNET_GO_URL", "http://localhost:8080")
 	staticDir := getEnv("STATIC_DIR", ".")
-	basicUser := getEnv("BASIC_AUTH_USER", "birdnet")
-	basicPass := getEnv("BASIC_AUTH_PASS", "")
+	authPassword = getEnv("BASIC_AUTH_PASS", "")
+	jwtDebug = getEnv("JWT_DEBUG", "") == "true"
+	secret := getEnv("JWT_SECRET", "")
+
+	if secret == "" {
+		secret = authPassword + "-jwt-secret"
+	}
+	jwtSecret = []byte(secret)
 
 	absDir, err := filepath.Abs(staticDir)
 	if err != nil {
@@ -29,7 +46,6 @@ func main() {
 		log.Fatalf("Invalid BIRDNET_GO_URL %q: %v", backendURL, err)
 	}
 
-	// reverse proxy for /api/* to birdnet-go
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	orig := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -39,12 +55,52 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	// API proxy
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		proxy.ServeHTTP(w, r)
+	// Login endpoint — no JWT required
+	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		if authPassword == "" {
+			http.Error(w, "auth not configured", http.StatusForbidden)
+			return
+		}
+		if r.Method != "POST" {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(body.Password), []byte(authPassword)) != 1 {
+			if jwtDebug { log.Printf("[jwt] login REJECT: wrong password") }
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if jwtDebug { log.Printf("[jwt] login ACCEPT") }
+		now := time.Now()
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+			"sub": "user",
+			"iat": now.Unix(),
+			"exp": now.Add(7 * 24 * time.Hour).Unix(),
+		})
+		tokenStr, err := token.SignedString(jwtSecret)
+		if err != nil {
+			log.Printf("JWT signing error: %v", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"token": tokenStr})
 	})
 
-	// Static files
+	// API proxy — protected by JWT
+	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r)
+	})
+	mux.Handle("/api/", jwtMiddleware(apiHandler))
+
+	// Static files — no auth (frontend handles the locked UI)
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.ServeFile(w, r, filepath.Join(absDir, "index.html"))
@@ -63,14 +119,11 @@ func main() {
 		http.ServeFile(w, r, p)
 	}))
 
-	// Optional basic-auth wrapper
 	var handler http.Handler = mux
-	if basicPass != "" {
-		handler = basicAuth(basicUser, basicPass, mux)
-		log.Printf("Basic auth enabled (user: %s)", basicUser)
+	if authPassword != "" {
+		log.Printf("JWT auth enabled")
 	}
 
-	// start UDS
 	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("Warning: could not remove old socket %s: %v", socketPath, err)
 	}
@@ -97,7 +150,6 @@ func main() {
 		}
 	}()
 
-	// Optional TCP listener (debug / local testing only)
 	if tcpAddr := os.Getenv("LISTEN_TCP"); tcpAddr != "" {
 		tcpListener, err := net.Listen("tcp", tcpAddr)
 		if err != nil {
@@ -121,18 +173,43 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
-// basicAuth wraps handler with HTTP Basic Authentication.
-func basicAuth(user, pass string, next http.Handler) http.Handler {
-	realm := "birdnet collage"
+func jwtMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, p, ok := r.BasicAuth()
-		if !ok ||
-			subtle.ConstantTimeCompare([]byte(u), []byte(user)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="`+realm+`"`)
-			http.Error(w, "401 unauthorized", http.StatusUnauthorized)
+		if authPassword == "" {
+			next.ServeHTTP(w, r)
 			return
 		}
+		tokenStr := ""
+		auth := r.Header.Get("Authorization")
+		if strings.HasPrefix(auth, "Bearer ") {
+			tokenStr = strings.TrimPrefix(auth, "Bearer ")
+		} else {
+			tokenStr = r.URL.Query().Get("token")
+		}
+		if jwtDebug {
+			log.Printf("[jwt] %s %s: auth_header=%v token_query=%v token_len=%d",
+				r.Method, r.URL.String(),
+				strings.HasPrefix(auth, "Bearer "),
+				r.URL.Query().Get("token") != "",
+				len(tokenStr))
+		}
+		if tokenStr == "" {
+			if jwtDebug { log.Printf("[jwt] REJECT: no token found") }
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
+			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+			}
+			return jwtSecret, nil
+		})
+		if err != nil || !token.Valid {
+			if jwtDebug { log.Printf("[jwt] REJECT: parse err=%v", err) }
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if jwtDebug { log.Printf("[jwt] ACCEPT") }
 		next.ServeHTTP(w, r)
 	})
 }
