@@ -1640,3 +1640,16 @@ body.av-local #dd-items  { display: block; }
 }
 .heatmap-weather th { vertical-align: bottom; padding-bottom: 0; }
 .weather-icon { width: 20px; height: 20px; display: block; margin: 0 auto; }
+.heatmap-datepicker { display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; }
+.heatmap-datepicker button {
+  background: transparent; border: 0; color: var(--ink-soft); cursor: pointer;
+  font-size: 16px; line-height: 1; padding: 0 2px;
+}
+.heatmap-datepicker button:hover { color: var(--ink); }
+.heatmap-datepicker button:disabled { opacity: 0.3; cursor: default; }
+.heatmap-datepicker .heatmap-date {
+  font: 600 14px/1.2 ui-serif, Georgia, serif; color: var(--ink); cursor: pointer;
+  padding: 0 2px; user-select: none;
+}
+.heatmap-datepicker .heatmap-date:hover { text-decoration: underline; }
+.heatmap-weather th:first-child { min-width: 100px; text-align: center; }

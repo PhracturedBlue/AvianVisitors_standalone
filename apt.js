@@ -949,6 +949,60 @@
     });
   })();
 
+  var __heatmapDate = todayStr();
+  function fetchHeatmapData(date) {
+    return bngFetch('/api/v2/detections?date=' + date)
+      .then(function (first) {
+        var total = first.total || 0;
+        var limit = first.limit || 100;
+        var pages = [first];
+        if (total > limit) {
+          var offsets = [];
+          for (var o = limit; o < total; o += limit) offsets.push(o);
+          return Promise.all(offsets.map(function (o) {
+            return bngFetch('/api/v2/detections?date=' + date + '&offset=' + o)
+              .catch(function () { return { data: [] }; });
+          })).then(function (more) { return pages.concat(more); });
+        }
+        return pages;
+      })
+      .then(function (allPages) {
+        var bySci = {};
+        allPages.forEach(function (p) {
+          (p.data || []).forEach(function (d) {
+            var sci = d.scientificName;
+            if (!sci) return;
+            if (!bySci[sci]) bySci[sci] = { sci: sci, com: d.commonName || sci, hours: new Array(24).fill(0) };
+            var hr = parseInt(d.time, 10);
+            if (!isNaN(hr) && hr >= 0 && hr < 24) bySci[sci].hours[hr]++;
+          });
+        });
+        var list = Object.keys(bySci).map(function (k) { return bySci[k]; });
+        list.sort(function (a, b) {
+          var ta = a.hours.reduce(function (s, c) { return s + c; }, 0);
+          var tb = b.hours.reduce(function (s, c) { return s + c; }, 0);
+          return tb - ta;
+        });
+        return list;
+      })
+      .then(function (species) {
+        DATA.heatmap = species;
+        return bngFetch('/api/v2/weather/hourly/' + date).then(function (res) {
+          var byHour = {};
+          (res.data || []).forEach(function (w) {
+            var hr = parseInt(w.time, 10);
+            if (!isNaN(hr) && hr >= 0 && hr < 24) {
+              var sfx = (w.weather_desc || '').indexOf('_night') !== -1 ? 'n' : 'd';
+              byHour[hr] = { icon: w.weather_icon + sfx, desc: w.weather_desc };
+            }
+          });
+          DATA.weather = byHour;
+          renderHourHeatmap();
+        });
+      })
+      .catch(function () { DATA.heatmap = []; DATA.weather = {}; renderHourHeatmap(); });
+  }
+
   function renderHourHeatmap() {
     var wrap = document.getElementById('heatmapWrap');
     if (!wrap) return;
@@ -963,8 +1017,14 @@
     });
     maxCount = Math.max(maxCount, 1);
     var weather = DATA.weather || {};
+    var today = todayStr();
+    var isFuture = __heatmapDate >= today;
     var html = '<table class="heatmap-table"><thead>';
-    html += '<tr class="heatmap-weather"><th></th>';
+    html += '<tr class="heatmap-weather"><th><div class="heatmap-datepicker">'
+      + '<button class="heatmap-prev" aria-label="previous day">←</button>'
+      + '<span class="heatmap-date">' + __heatmapDate + '</span>'
+      + '<button class="heatmap-next" aria-label="next day"' + (isFuture ? ' disabled' : '') + '>→</button>'
+      + '</div></th>';
     for (var h = 0; h < 24; h++) {
       var w = weather[h];
       if (w) {
@@ -1000,6 +1060,49 @@
     html += '</tbody></table>';
     wrap.innerHTML = html;
   }
+
+  (function wireHeatmapDatepicker() {
+    var wrap = document.getElementById('heatmapWrap');
+    if (!wrap) return;
+    var input = document.createElement('input');
+    input.type = 'date';
+    input.style.display = 'none';
+    input.max = todayStr();
+    document.body.appendChild(input);
+    input.addEventListener('change', function () {
+      if (input.value) {
+        __heatmapDate = input.value;
+        fetchHeatmapData(__heatmapDate);
+      }
+    });
+    function heatmapDateShift(offset) {
+      var p = __heatmapDate.split('-');
+      var d = new Date(+p[0], +p[1] - 1, +p[2]);
+      d.setDate(d.getDate() + offset);
+      return fmtDate(d);
+    }
+    wrap.addEventListener('click', function (ev) {
+      var prev = ev.target.closest('.heatmap-prev');
+      if (prev) {
+        __heatmapDate = heatmapDateShift(-1);
+        fetchHeatmapData(__heatmapDate);
+        return;
+      }
+      var next = ev.target.closest('.heatmap-next');
+      if (next) {
+        var nd = heatmapDateShift(1);
+        if (nd > todayStr()) return;
+        __heatmapDate = nd;
+        fetchHeatmapData(__heatmapDate);
+        return;
+      }
+      var label = ev.target.closest('.heatmap-date');
+      if (label) {
+        input.value = __heatmapDate;
+        if (input.showPicker) input.showPicker(); else input.click();
+      }
+    });
+  })();
 
   // ---- Atlas ----
   function wikiUrl(sci) {
