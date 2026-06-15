@@ -1178,7 +1178,7 @@
           + '<div><span class="n">' + fmtN(total) + '</span><span class="lbl-inline">all time</span></div>';
       return ''
         + '<article class="bird-card" data-sci="' + s.sci + '">'
-        +   (isLifer ? '<span class="lifer-badge" title="new to the life list in this window">lifer</span>' : '')
+        +   (isLifer ? '<span class="new-badge" title="new to the life list in this window">new</span>' : '')
         +   '<div class="stat">' + statRows + '</div>'
         +   '<div class="img-wrap">'
         +     '<img loading="lazy" decoding="async" src="' + sketchSrc + '" alt="' + s.com + '"'

@@ -844,7 +844,7 @@
     .atlas-grid .bird-card h3 { font-size: 12.5px; }
     .atlas-grid .bird-card .sci { font-size: 9.5px; }
     .atlas-grid .bird-card .actions { display: none; }
-    .atlas-grid .lifer-badge { top: 9px; right: 9px; font-size: 7px; padding: 3px 5px; letter-spacing: 0.1em; }
+    .atlas-grid .new-badge { top: 9px; right: 9px; font-size: 7px; padding: 3px 5px; letter-spacing: 0.1em; }
   }
   .bird-card {
     position: relative;
@@ -865,10 +865,10 @@
     font: 9px/1.5 ui-monospace, Menlo, monospace;
     color: var(--ink-soft); letter-spacing: 0.04em;
   }
-  /* "lifer" badge - shown top-right when a species' first-ever detection
+  /* "new" badge - shown top-right when a species' first-ever detection
      falls inside the selected window (set in renderAtlas). pointer-events
      off so it never blocks the card's click-to-open. */
-  .lifer-badge {
+  .new-badge {
     position: absolute; top: 12px; right: 12px; z-index: 2;
     font: 700 8px/1 ui-monospace, Menlo, monospace;
     letter-spacing: 0.14em; text-transform: uppercase;
