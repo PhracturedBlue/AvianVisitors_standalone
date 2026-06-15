@@ -1883,13 +1883,24 @@
       rarEl.textContent = rar;
       if (rar === 'rare') rarEl.classList.add('rare');
       var dets = j.detections || [];
+      if (dets.length > 1) {
+        var bestIdx = 0;
+        for (var i = 1; i < dets.length; i++) {
+          if ((dets[i].confidence || 0) > (dets[bestIdx].confidence || 0)) bestIdx = i;
+        }
+        if (bestIdx > 0) {
+          var best = dets.splice(bestIdx, 1)[0];
+          dets.unshift(best);
+        }
+      }
       document.getElementById('modalRecCount').textContent = dets.length + ' captured';
       document.getElementById('modalRecordings').innerHTML = dets.length
-        ? dets.map(function (d) {
+        ? dets.map(function (d, i) {
             var detId = d.id || '';
-            return '<li class="rec-row" data-file="' + detId + '" data-date="' + (d.date || '') + '">'
+            var bestLabel = i === 0 ? ' <span class="best-badge">best</span>' : '';
+            return '<li class="rec-row' + (i === 0 ? ' is-best' : '') + '" data-file="' + detId + '" data-date="' + (d.date || '') + '">'
               + '<button class="play" type="button" aria-label="play">' + ICON_PLAY + '</button>'
-              + '<span class="when">' + fmtRecTime(d.date, d.time) + '<small>' + fmtDateLine(d.date, d.time) + '</small></span>'
+              + '<span class="when">' + fmtRecTime(d.date, d.time) + bestLabel + '<small>' + fmtDateLine(d.date, d.time) + '</small></span>'
               + '<span class="conf">' + ((+d.confidence || 0) * 100).toFixed(0) + '%</span>'
               + '<div class="rec-spectro" aria-hidden="true">'
               +   '<div class="rec-spectro-loading">loading spectrogram...</div>'

@@ -1497,7 +1497,15 @@
     display: block; font-size: 9px; color: var(--ink-soft);
     letter-spacing: 0.06em; margin-top: 1px;
   }
-  .rec-row .conf {
+  .best-badge {
+  display: inline-block;
+  font: 700 8px/1 ui-monospace, Menlo, monospace;
+  letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--paper); background: var(--ink);
+  padding: 2px 5px; border-radius: 999px; margin-left: 6px;
+  vertical-align: middle;
+}
+.rec-row .conf {
     font: 10px ui-monospace, Menlo, monospace;
     color: var(--ink-soft); letter-spacing: 0.06em;
     font-variant-numeric: tabular-nums;
