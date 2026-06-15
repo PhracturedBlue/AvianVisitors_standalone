@@ -1443,6 +1443,10 @@
       // heatmap: detections today grouped by species and hour
       (function () {
         var today = todayStr();
+        var heatmapEl = document.getElementById('statsHeatmap');
+        if (heatmapEl && heatmapEl.style.display !== 'none' && __heatmapDate !== today) {
+          return Promise.resolve(DATA.heatmap || []);
+        }
         return bngFetch('/api/v2/detections?date=' + today)
           .then(function (first) {
             var total = first.total || 0;
@@ -1483,19 +1487,26 @@
       })(),
 
       // weather: hourly icons for today
-      bngFetch('/api/v2/weather/hourly/' + todayStr())
-        .then(function (res) {
-          var byHour = {};
-          (res.data || []).forEach(function (w) {
-            var hr = parseInt(w.time, 10);
-            if (!isNaN(hr) && hr >= 0 && hr < 24) {
-              var sfx = (w.weather_desc || '').indexOf('_night') !== -1 ? 'n' : 'd';
-              byHour[hr] = { icon: w.weather_icon + sfx, desc: w.weather_desc };
-            }
-          });
-          return byHour;
-        })
-        .catch(function () { return {}; }),
+      (function () {
+        var today = todayStr();
+        var heatmapEl = document.getElementById('statsHeatmap');
+        if (heatmapEl && heatmapEl.style.display !== 'none' && __heatmapDate !== today) {
+          return Promise.resolve(DATA.weather || {});
+        }
+        return bngFetch('/api/v2/weather/hourly/' + today)
+          .then(function (res) {
+            var byHour = {};
+            (res.data || []).forEach(function (w) {
+              var hr = parseInt(w.time, 10);
+              if (!isNaN(hr) && hr >= 0 && hr < 24) {
+                var sfx = (w.weather_desc || '').indexOf('_night') !== -1 ? 'n' : 'd';
+                byHour[hr] = { icon: w.weather_icon + sfx, desc: w.weather_desc };
+              }
+            });
+            return byHour;
+          })
+          .catch(function () { return {}; });
+      })(),
     ]).then(function (parts) {
       DATA.stats = parts[0];
       DATA.lifelist = parts[1];
