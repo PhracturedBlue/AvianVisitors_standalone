@@ -12,6 +12,11 @@ cd server
 go build -o ../birdnet-collage-server .
 ```
 
+### 1a. Download assets from upstream
+```sh
+./get_assets.sh
+```
+
 ### 2. Configure
 
 Edit `config.js`:
