@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -47,6 +49,29 @@ func main() {
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	// Give the backend connection sane timeouts.  Without these a dead or
+	// unreachable backend can leave proxied requests hanging indefinitely.
+	proxy.Transport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		// The client went away (browser cancel, tunnel closed, etc.).  There is
+		// nobody to write a response to, and retrying is pointless.
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		log.Printf("proxy error: %s %s: %v", r.Method, r.URL.Path, err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"error":"backend unavailable"}`)
+	}
 	orig := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		orig(req)

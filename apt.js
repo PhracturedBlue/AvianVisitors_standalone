@@ -22,7 +22,10 @@
     try { if (t) localStorage.setItem('bird:token', t); else localStorage.removeItem('bird:token'); } catch (e) {}
   }
   function clearToken() { storeToken(null); }
-  function isUnlocked() { return !!__token; }
+  // Assume no auth until the API actually rejects us.  This keeps polling
+  // alive in passwordless deployments (SECRET unset) where there is no token.
+  var __authRequired = false;
+  function isUnlocked() { return !!__token || !__authRequired; }
 
   // Convert hours to birdnet-go date range params
   function dateRangeForHours(hours) {
@@ -732,6 +735,7 @@
     return fetch(url, opts)
       .then(function (r) {
         if (r.status === 401) {
+          __authRequired = true;
           clearToken();
           showLocked();
           return Promise.reject(401);
@@ -1360,7 +1364,11 @@
       .catch(function (e) { console.warn('recent fetch failed', e); });
   }
 
+  var refreshInFlight = false;
   function refreshAll(animate) {
+    // Don't pile up overlapping polls while the backend is slow or unreachable.
+    if (refreshInFlight) return Promise.resolve();
+    refreshInFlight = true;
     var forHours = currentHours;
 
     return Promise.all([
@@ -1483,7 +1491,8 @@
               return tb - ta;
             });
             return list;
-          });
+          })
+          .catch(function () { return null; });
       })(),
 
       // weather: hourly icons for today
@@ -1505,16 +1514,18 @@
             });
             return byHour;
           })
-          .catch(function () { return {}; });
+          .catch(function () { return null; });
       })(),
     ]).then(function (parts) {
-      DATA.stats = parts[0];
-      DATA.lifelist = parts[1];
-      DATA.timeseries = parts[2];
-      DATA.firstseen = parts[3];
+      // Keep the last known-good data when an individual request fails so a
+      // backend outage doesn't blank the display; it repopulates on recovery.
+      if (parts[0]) DATA.stats = parts[0];
+      if (parts[1]) DATA.lifelist = parts[1];
+      if (parts[2]) DATA.timeseries = parts[2];
+      if (parts[3]) DATA.firstseen = parts[3];
       if (forHours === currentHours && parts[4]) DATA.recent = parts[4];
-      DATA.heatmap = parts[5];
-      DATA.weather = parts[6];
+      if (parts[5]) DATA.heatmap = parts[5];
+      if (parts[6]) DATA.weather = parts[6];
       // Compute total detections from lifelist counts
       if (DATA.stats && DATA.lifelist && DATA.lifelist.species) {
         DATA.stats.totals.detections = DATA.lifelist.species.reduce(function (sum, s) { return sum + (+s.n || 0); }, 0);
@@ -1522,6 +1533,11 @@
       recomputeDerived();
       renderTimeIndependent(animate);
       renderCollageFromData(animate);
+    }).then(function () {
+      refreshInFlight = false;
+    }, function (e) {
+      refreshInFlight = false;
+      console.warn('refresh failed (backend unreachable?)', e);
     });
   }
 
@@ -1583,11 +1599,11 @@
 
   // ---- Init ----
   loadCollageData(function () {
-    refreshAll(true).then(function () {
-      startPolling();
-    }, function () {
-      if (!isUnlocked()) showLocked();
-    });
+    // Start polling regardless of whether the first fetch succeeds.  If the
+    // backend is down when the page loads, the next poll will reconnect and
+    // repopulate the display instead of requiring a reload/restart.
+    startPolling();
+    refreshAll(true);
   });
 
   winBtns.forEach(function (b) {
@@ -1604,14 +1620,22 @@
     }, POLL_MS);
   }
   function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+  function resumeAndRefresh() {
+    startPolling();
+    if (isUnlocked()) refreshAll();
+  }
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       stopPolling();
     } else {
-      if (isUnlocked()) refreshAll();
-      startPolling();
+      resumeAndRefresh();
     }
   });
+  // Browsers/freezers may suspend timers while the page is in the background,
+  // and network changes can leave us with a stale connection.  Resume polling
+  // and pull fresh data as soon as the page/network comes back.
+  window.addEventListener('online', resumeAndRefresh);
+  window.addEventListener('pageshow', resumeAndRefresh);
 
   // ---- Menu dropdown ----
   function openDd()  { dd.classList.add('open'); dd.setAttribute('aria-hidden','false'); }
