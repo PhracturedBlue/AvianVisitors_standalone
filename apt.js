@@ -158,8 +158,19 @@
     setTitleForView(i);
     if (!switching) return;
     if (i === 0) playCollageEntrance();
-    else if (i === 1) playStatsEntrance(STATS_LEAD);
-    else if (i === 2) playAtlasEntrance(SWITCH_LEAD);
+    else if (i === 1) {
+      if (LOAD.stats) { renderStatsLists(); drawHistograms(); } else ensureFastStats();
+      if (LOAD.heatmap) renderHourHeatmap(); else ensureHeatmap();
+      if (!LOAD.firstseen) ensureFirstSeen();
+      playStatsEntrance(STATS_LEAD);
+    } else if (i === 2) {
+      if (!LOAD.lifelist) renderAtlas(); // loading placeholder
+      ensureLifelist();
+      if (!Object.keys(EBIRD_CODES).length) {
+        ensureEbirdCodes().then(function () { if (LOAD.lifelist) renderAtlas(); });
+      }
+      playAtlasEntrance(SWITCH_LEAD);
+    }
   }
   btns.forEach(function (b) { b.addEventListener('click', function () { go(+b.dataset.i); }); });
 
@@ -248,18 +259,29 @@
   // Load DIMS + MASKS from external JSON
   function loadCollageData(callback) {
     if (Object.keys(DIMS).length && Object.keys(MASKS).length) { if (callback) callback(); return; }
+    // Only the two files needed to draw the collage are on the critical path.
+    // ebird_codes.json is loaded lazily when the atlas is opened.
     Promise.all([
-      fetch("./dims.json", { cache: "no-store" }).then(function (r) { return r.json(); }),
-      fetch("./masks.json", { cache: "no-store" }).then(function (r) { return r.json(); }),
-      fetch("./ebird_codes.json", { cache: "no-store" }).then(function (r) { return r.json(); }),
+      fetch("./dims.json").then(function (r) { return r.json(); }),
+      fetch("./masks.json").then(function (r) { return r.json(); }),
     ]).then(function (parts) {
       DIMS = parts[0];
       MASKS = parts[1];
-      EBIRD_CODES = parts[2];
       if (callback) callback();
     }).catch(function () {
       if (callback) callback();
     });
+  }
+
+  var _ebirdCodesPromise = null;
+  function ensureEbirdCodes() {
+    if (Object.keys(EBIRD_CODES).length) return Promise.resolve(EBIRD_CODES);
+    if (_ebirdCodesPromise) return _ebirdCodesPromise;
+    _ebirdCodesPromise = fetch("./ebird_codes.json")
+      .then(function (r) { return r.json(); })
+      .then(function (codes) { EBIRD_CODES = codes || {}; return EBIRD_CODES; })
+      .catch(function () { return EBIRD_CODES; });
+    return _ebirdCodesPromise;
   }
   
 
@@ -727,6 +749,47 @@
 
   var speciesTotals = {};
 
+  // Which data groups have loaded at least once. Renderers use these to show
+  // loading placeholders instead of empty states while background work runs.
+  var LOAD = { recent: false, stats: false, lifelist: false, firstseen: false, heatmap: false };
+
+  // Slow, unbounded analytics (all-time summary, new species) are cached in
+  // memory so the 30s poll and view switches don't keep hitting the backend.
+  var SLOW_TTL_MS = 10 * 60 * 1000;
+  var _jsonCache = {};
+  var _jsonInflight = {};
+
+  function cachedJson(path, ttlMs) {
+    var now = Date.now();
+    var hit = _jsonCache[path];
+    if (hit && ttlMs > 0 && (now - hit.at) < ttlMs) {
+      return Promise.resolve(hit.value);
+    }
+    if (_jsonInflight[path]) return _jsonInflight[path];
+    var p = bngFetch(path).then(function (value) {
+      _jsonCache[path] = { at: Date.now(), value: value };
+      delete _jsonInflight[path];
+      return value;
+    }, function (err) {
+      delete _jsonInflight[path];
+      if (hit) return hit.value; // stale fallback while the backend hiccups
+      throw err;
+    });
+    _jsonInflight[path] = p;
+    return p;
+  }
+
+  function cacheFresh(path, ttlMs) {
+    var c = _jsonCache[path];
+    return !!c && (Date.now() - c.at) < ttlMs;
+  }
+
+  function recentSummaryPath(hours) {
+    if (hours >= 1000000) return '/api/v2/analytics/species/summary';
+    var range = dateRangeForHours(hours);
+    return '/api/v2/analytics/species/summary?start_date=' + range.start_date + '&end_date=' + range.end_date;
+  }
+
   function fetchJson(url) {
     var opts = { cache: 'no-store' };
     if (__token) {
@@ -777,6 +840,7 @@
   function drawHistograms(animate) {
     var tl = document.getElementById('statsTimeline');
     if (!tl) return;
+    if (!LOAD.recent) return;
     var all = ((DATA.recent && DATA.recent.species) || []).slice();
     if (!all.length) {
       tl.innerHTML = '<div class="stats-tl-empty">no detections in this window</div>';
@@ -889,26 +953,40 @@
     var recent = DATA.recent || { species: [] };
     var firstseen = DATA.firstseen || { species: [] };
 
-    var last_hour = (stats.last_hour && stats.last_hour.detections) || 0;
-    var today_det = (stats.today && stats.today.detections) || 0;
-    var week_det = (stats.week && stats.week.detections) || 0;
-    var all_det = (stats.totals && stats.totals.detections) || 0;
-    document.getElementById('statsByPeriod').innerHTML =
-        liRow('NOW',   'last hour',   fmtN(last_hour))
-      + liRow('TODAY', 'today',       fmtN(today_det))
-      + liRow('WEEK',  'last 7 days', fmtN(week_det))
-      + liRow('ALL',   'all time',    fmtN(all_det));
+    if (LOAD.stats) {
+      var last_hour = (stats.last_hour && stats.last_hour.detections) || 0;
+      var today_det = (stats.today && stats.today.detections) || 0;
+      var week_det = (stats.week && stats.week.detections) || 0;
+      var all_det = LOAD.lifelist ? ((stats.totals && stats.totals.detections) || 0) : null;
+      document.getElementById('statsByPeriod').innerHTML =
+          liRow('NOW',   'last hour',   fmtN(last_hour))
+        + liRow('TODAY', 'today',       fmtN(today_det))
+        + liRow('WEEK',  'last 7 days', fmtN(week_det))
+        + liRow('ALL',   'all time',    all_det == null ? '…' : fmtN(all_det));
+    } else {
+      document.getElementById('statsByPeriod').innerHTML =
+          liRow('NOW',   'last hour',   '…')
+        + liRow('TODAY', 'today',       '…')
+        + liRow('WEEK',  'last 7 days', '…')
+        + liRow('ALL',   'all time',    '…');
+    }
 
     var ranked = (recent.species || [])
       .slice()
       .sort(function (a, b) { return (+b.n) - (+a.n); })
       .slice(0, 5);
-    document.getElementById('statsTopSpec').innerHTML = ranked.length
-      ? ranked.map(function (s, i) { return liRow(pad(i + 1), s.com, fmtN(+s.n), s.sci); }).join('')
-      : liRow('-', 'no detections in window', '');
+    document.getElementById('statsTopSpec').innerHTML = !LOAD.recent
+      ? liRow('-', 'loading…', '')
+      : (ranked.length
+          ? ranked.map(function (s, i) { return liRow(pad(i + 1), s.com, fmtN(+s.n), s.sci); }).join('')
+          : liRow('-', 'no detections in window', ''));
     document.getElementById('statsTopSpecCap').textContent =
       'most-heard, ' + windowLabel(currentHours);
 
+    if (!LOAD.firstseen) {
+      document.getElementById('statsFirstSeen').innerHTML = liRow('-', 'loading…', '');
+      return;
+    }
     var fs = (firstseen.species || []).slice(0, 5);
     var now = Date.now();
     document.getElementById('statsFirstSeen').innerHTML = fs.length
@@ -1001,15 +1079,20 @@
             }
           });
           DATA.weather = byHour;
+          LOAD.heatmap = true;
           renderHourHeatmap();
         });
       })
-      .catch(function () { DATA.heatmap = []; DATA.weather = {}; renderHourHeatmap(); });
+      .catch(function () { DATA.heatmap = []; DATA.weather = {}; LOAD.heatmap = true; renderHourHeatmap(); });
   }
 
   function renderHourHeatmap() {
     var wrap = document.getElementById('heatmapWrap');
     if (!wrap) return;
+    if (!LOAD.heatmap) {
+      wrap.innerHTML = '<div class="heatmap-empty">loading…</div>';
+      return;
+    }
     var hm = DATA.heatmap;
     if (!hm || !hm.length) {
       wrap.innerHTML = '<div class="heatmap-empty">no detections today</div>';
@@ -1126,6 +1209,14 @@
   function renderAtlas(animate) {
     var grid = document.getElementById('atlasGrid');
     if (!grid) return;
+
+    if (!LOAD.lifelist || (currentHours < 1000000 && !LOAD.recent)) {
+      grid.innerHTML = '<div class="atlas-empty">'
+        + '<p>Loading the atlas…</p>'
+        + '<p class="hint">New species are loading in the background.</p>'
+        + '</div>';
+      return;
+    }
 
     var lifelist = (DATA.lifelist && DATA.lifelist.species) || [];
     var recent = (DATA.recent && DATA.recent.species) || [];
@@ -1332,212 +1423,155 @@
   function renderWindowDependent(animate) {
     renderCollageFromData(animate);
     renderStatsLists();
-    drawHistograms(animate);
-    renderAtlas(animate);
-    renderHourHeatmap();
+    if (LOAD.recent) drawHistograms(animate);
+    if (LOAD.lifelist) renderAtlas(animate);
+    if (LOAD.heatmap) renderHourHeatmap();
   }
-  function renderTimeIndependent(animate) {
-    renderStatsLists();
-    drawHistograms(animate);
-    renderAtlas(animate);
-    renderHourHeatmap();
+
+  function applyLifelistTotals() {
+    var species = DATA.lifelist && DATA.lifelist.species;
+    if (!species) return;
+    if (!DATA.stats) {
+      DATA.stats = {
+        totals: { detections: 0, species: 0 },
+        today: { detections: 0, species: 0 },
+        week: { detections: 0, species: 0 },
+        last_hour: { detections: 0 },
+        started: null,
+        as_of: new Date().toISOString(),
+      };
+    }
+    DATA.stats.totals.detections = species.reduce(function (a, s) { return a + (+s.n || 0); }, 0);
+    DATA.stats.totals.species = species.length;
   }
 
   function refreshRecent(animate) {
     var forHours = currentHours;
-    if (forHours >= 1000000) {
-      return bngFetch('/api/v2/analytics/species/summary')
-        .then(function (data) {
-          if (forHours !== currentHours) return;
-          DATA.recent = { hours: forHours, species: data.map(toAVSpecies) };
-          renderWindowDependent(animate);
-        })
-        .catch(function (e) { console.warn('recent fetch failed', e); });
-    }
-    var range = dateRangeForHours(forHours);
-    return bngFetch('/api/v2/analytics/species/summary?start_date=' + range.start_date + '&end_date=' + range.end_date)
+    var path = recentSummaryPath(forHours);
+    var ttl = forHours >= 1000000 ? SLOW_TTL_MS : 0;
+    return cachedJson(path, ttl).then(function (data) {
+      if (forHours !== currentHours) return;
+      DATA.recent = { hours: forHours, species: (data || []).map(toAVSpecies) };
+      LOAD.recent = true;
+      // Selecting ALL makes the window summary identical to the lifelist.
+      if (forHours >= 1000000 && !LOAD.lifelist) {
+        DATA.lifelist = { species: DATA.recent.species.slice(), as_of: new Date().toISOString() };
+        LOAD.lifelist = true;
+        applyLifelistTotals();
+      }
+      recomputeDerived();
+      renderWindowDependent(animate);
+    }).catch(function (e) { console.warn('recent fetch failed', e); });
+  }
+
+  function ensureFastStats(animate) {
+    var dailyPath = '/api/v2/analytics/time/daily?start_date=' + monthAgoStr() + '&end_date=' + todayStr();
+    var hourPath = '/api/v2/detections?date=' + todayStr() + '&hour=' + (new Date().getHours()) + '&limit=1';
+    return Promise.all([
+      cachedJson(dailyPath, 0).catch(function () { return null; }),
+      cachedJson(hourPath, 0).catch(function () { return null; }),
+    ]).then(function (parts) {
+      var daily = parts[0], lastHour = parts[1];
+      var prev = DATA.stats || {};
+      var prevLastHour = (prev.last_hour && prev.last_hour.detections) || 0;
+      var lastHourDet = lastHour ? (lastHour.total || 0) : prevLastHour;
+
+      if (!daily) {
+        // Keep the previous period counts if the daily request failed.
+        if (DATA.stats) {
+          DATA.stats.last_hour = { detections: lastHourDet };
+          DATA.stats.as_of = new Date().toISOString();
+        }
+        LOAD.stats = !!DATA.stats;
+        renderStatsLists();
+        return;
+      }
+
+      var rows = daily.data || [];
+      var today = todayStr();
+      var weekStart = weekAgoStr();
+      var todayRows = rows.filter(function (r) { return r.date === today; });
+      var weekRows = rows.filter(function (r) { return r.date >= weekStart && r.date <= today; });
+
+      DATA.stats = {
+        totals: {
+          detections: (prev.totals && prev.totals.detections) || 0,
+          species: (prev.totals && prev.totals.species) || 0,
+        },
+        today: {
+          detections: sum(todayRows, 'count'),
+          species: todayRows.length,
+        },
+        week: {
+          detections: sum(weekRows, 'count'),
+          species: weekRows.length,
+        },
+        last_hour: { detections: lastHourDet },
+        started: null,
+        as_of: new Date().toISOString(),
+      };
+      DATA.timeseries = {
+        days: 30,
+        daily: rows.map(function (r) {
+          return { date: r.date, detections: +r.count || 0, species: 0 };
+        }),
+        by_hour: [],
+        as_of: new Date().toISOString(),
+      };
+      LOAD.stats = true;
+      applyLifelistTotals();
+      recomputeDerived();
+      renderStatsLists();
+      if (LOAD.recent) drawHistograms(animate);
+    }).catch(function (e) { console.warn('stats fetch failed', e); });
+  }
+
+  function ensureLifelist(animate) {
+    return cachedJson('/api/v2/analytics/species/summary', SLOW_TTL_MS)
       .then(function (data) {
-        if (forHours !== currentHours) return;
-        DATA.recent = { hours: forHours, species: data.map(toAVSpecies) };
-        renderWindowDependent(animate);
+        DATA.lifelist = { species: (data || []).map(toAVSpecies), as_of: new Date().toISOString() };
+        LOAD.lifelist = true;
+        applyLifelistTotals();
+        recomputeDerived();
+        renderStatsLists();
+        renderAtlas(animate);
       })
-      .catch(function (e) { console.warn('recent fetch failed', e); });
+      .catch(function (e) { console.warn('lifelist fetch failed', e); });
+  }
+
+  function ensureFirstSeen() {
+    return cachedJson('/api/v2/analytics/species/detections/new?limit=10', SLOW_TTL_MS)
+      .then(function (data) {
+        DATA.firstseen = {
+          species: (data || []).map(function (s) {
+            return { sci: s.scientific_name, com: s.common_name, first_seen: s.first_heard_date, total: s.count_in_period };
+          }),
+          as_of: new Date().toISOString(),
+        };
+        LOAD.firstseen = true;
+        renderStatsLists();
+      })
+      .catch(function (e) { console.warn('new species fetch failed', e); });
+  }
+
+  function ensureHeatmap() {
+    if (LOAD.heatmap) { renderHourHeatmap(); return Promise.resolve(); }
+    renderHourHeatmap(); // shows the loading placeholder
+    return fetchHeatmapData(todayStr());
   }
 
   var refreshInFlight = false;
-  function refreshAll(animate) {
+  function refreshFast(animate) {
     // Don't pile up overlapping polls while the backend is slow or unreachable.
     if (refreshInFlight) return Promise.resolve();
     refreshInFlight = true;
-    var forHours = currentHours;
-
     return Promise.all([
-      // stats: KPIs + daily counts for today and week
-      Promise.all([
-        bngFetch('/api/v2/dashboard/kpis').catch(function () { return null; }),
-        bngFetch('/api/v2/analytics/time/daily?start_date=' + todayStr() + '&end_date=' + todayStr()).catch(function () { return null; }),
-        bngFetch('/api/v2/analytics/time/daily?start_date=' + weekAgoStr() + '&end_date=' + todayStr()).catch(function () { return null; }),
-        // last_hour: use the detections endpoint with the current hour
-        bngFetch('/api/v2/detections?date=' + todayStr() + '&hour=' + (new Date().getHours()) + '&limit=1').catch(function () { return null; }),
-      ]).then(function (parts) {
-        var kpis = parts[0], dailyToday = parts[1], dailyWeek = parts[2], lastHourResp = parts[3];
-        return {
-          totals: {
-            detections: 0,
-            species: kpis ? kpis.lifetime_species : 0,
-          },
-          today: {
-            detections: kpis ? kpis.today_detections : 0,
-            species: dailyToday && dailyToday.data ? dailyToday.data.length : 0,
-          },
-          week: {
-            detections: dailyWeek && dailyWeek.data ? sum(dailyWeek.data, 'count') : 0,
-            species: dailyWeek && dailyWeek.data ? dailyWeek.data.filter(function (d) { return d.count > 0; }).length : 0,
-          },
-          last_hour: {
-            detections: lastHourResp ? (lastHourResp.total || 0) : 0,
-          },
-          started: null,
-          as_of: new Date().toISOString(),
-        };
-      }).catch(function () { return null; }),
-
-      // lifelist: species summary
-      bngFetch('/api/v2/analytics/species/summary')
-        .then(function (data) {
-          return { species: data.map(toAVSpecies), as_of: new Date().toISOString() };
-        })
-        .catch(function () { return null; }),
-
-      // timeseries: daily analytics for 30 days + hourly distribution
-      Promise.all([
-        bngFetch('/api/v2/analytics/time/daily?start_date=' + monthAgoStr() + '&end_date=' + todayStr()).catch(function () { return null; }),
-        bngFetch('/api/v2/analytics/time/distribution/hourly').catch(function () { return null; }),
-      ]).then(function (parts) {
-        var dailyData = parts[0], hourlyData = parts[1];
-        return {
-          days: 30,
-          daily: (dailyData && dailyData.data) || [],
-          by_hour: hourlyData || [],
-          as_of: new Date().toISOString(),
-        };
-      }).catch(function () { return null; }),
-
-      // firstseen: new species
-      bngFetch('/api/v2/analytics/species/detections/new?limit=10')
-        .then(function (data) {
-          return {
-            species: (data || []).map(function (s) {
-              return { sci: s.scientific_name, com: s.common_name, first_seen: s.first_heard_date, total: s.count_in_period };
-            }),
-            as_of: new Date().toISOString(),
-          };
-        })
-        .catch(function () { return null; }),
-
-      // recent: species in window
-      (function () {
-        if (forHours >= 1000000) {
-          return bngFetch('/api/v2/analytics/species/summary')
-            .then(function (data) { return { hours: forHours, species: data.map(toAVSpecies) }; })
-            .catch(function () { return null; });
-        }
-        var range = dateRangeForHours(forHours);
-        return bngFetch('/api/v2/analytics/species/summary?start_date=' + range.start_date + '&end_date=' + range.end_date)
-          .then(function (data) { return { hours: forHours, species: data.map(toAVSpecies) }; })
-          .catch(function () { return null; });
-      })(),
-
-      // heatmap: detections today grouped by species and hour
-      (function () {
-        var today = todayStr();
-        var heatmapEl = document.getElementById('statsHeatmap');
-        if (heatmapEl && heatmapEl.style.display !== 'none' && __heatmapDate !== today) {
-          return Promise.resolve(DATA.heatmap || []);
-        }
-        return bngFetch('/api/v2/detections?date=' + today)
-          .then(function (first) {
-            var total = first.total || 0;
-            var limit = first.limit || 100;
-            var pages = [];
-            pages.push(first);
-            if (total > limit) {
-              var offsets = [];
-              for (var o = limit; o < total; o += limit) offsets.push(o);
-              return Promise.all(offsets.map(function (o) {
-                return bngFetch('/api/v2/detections?date=' + today + '&offset=' + o)
-                  .catch(function () { return { data: [] }; });
-              })).then(function (more) {
-                return pages.concat(more);
-              });
-            }
-            return pages;
-          })
-          .then(function (allPages) {
-            var bySci = {};
-            allPages.forEach(function (p) {
-              (p.data || []).forEach(function (d) {
-                var sci = d.scientificName;
-                if (!sci) return;
-                if (!bySci[sci]) bySci[sci] = { sci: sci, com: d.commonName || sci, hours: new Array(24).fill(0) };
-                var hr = parseInt(d.time, 10);
-                if (!isNaN(hr) && hr >= 0 && hr < 24) bySci[sci].hours[hr]++;
-              });
-            });
-            var list = Object.keys(bySci).map(function (k) { return bySci[k]; });
-            list.sort(function (a, b) {
-              var ta = a.hours.reduce(function (s, c) { return s + c; }, 0);
-              var tb = b.hours.reduce(function (s, c) { return s + c; }, 0);
-              return tb - ta;
-            });
-            return list;
-          })
-          .catch(function () { return null; });
-      })(),
-
-      // weather: hourly icons for today
-      (function () {
-        var today = todayStr();
-        var heatmapEl = document.getElementById('statsHeatmap');
-        if (heatmapEl && heatmapEl.style.display !== 'none' && __heatmapDate !== today) {
-          return Promise.resolve(DATA.weather || {});
-        }
-        return bngFetch('/api/v2/weather/hourly/' + today)
-          .then(function (res) {
-            var byHour = {};
-            (res.data || []).forEach(function (w) {
-              var hr = parseInt(w.time, 10);
-              if (!isNaN(hr) && hr >= 0 && hr < 24) {
-                var sfx = (w.weather_desc || '').indexOf('_night') !== -1 ? 'n' : 'd';
-                byHour[hr] = { icon: w.weather_icon + sfx, desc: w.weather_desc };
-              }
-            });
-            return byHour;
-          })
-          .catch(function () { return null; });
-      })(),
-    ]).then(function (parts) {
-      // Keep the last known-good data when an individual request fails so a
-      // backend outage doesn't blank the display; it repopulates on recovery.
-      if (parts[0]) DATA.stats = parts[0];
-      if (parts[1]) DATA.lifelist = parts[1];
-      if (parts[2]) DATA.timeseries = parts[2];
-      if (parts[3]) DATA.firstseen = parts[3];
-      if (forHours === currentHours && parts[4]) DATA.recent = parts[4];
-      if (parts[5]) DATA.heatmap = parts[5];
-      if (parts[6]) DATA.weather = parts[6];
-      // Compute total detections from lifelist counts
-      if (DATA.stats && DATA.lifelist && DATA.lifelist.species) {
-        DATA.stats.totals.detections = DATA.lifelist.species.reduce(function (sum, s) { return sum + (+s.n || 0); }, 0);
-      }
-      recomputeDerived();
-      renderTimeIndependent(animate);
-      renderCollageFromData(animate);
-    }).then(function () {
+      refreshRecent(animate),
+      ensureFastStats(animate),
+    ]).then(function () {
       refreshInFlight = false;
-    }, function (e) {
+    }, function () {
       refreshInFlight = false;
-      console.warn('refresh failed (backend unreachable?)', e);
     });
   }
 
@@ -1554,6 +1588,8 @@
 
   function showLocked() {
     stopPolling();
+    stopSlowPolling();
+    _backgroundStarted = false;
     locked.style.display = 'block';
     items.style.display = 'none';
     if (lockHint) lockHint.textContent = 'enter password to unlock tools.';
@@ -1566,8 +1602,10 @@
   function unlockWithToken(token) {
     storeToken(token);
     showUnlocked();
-    refreshAll(true);
+    refreshFast(true);
     startPolling();
+    startSlowPolling();
+    scheduleBackgroundLoad();
   }
 
   if (unlockForm) {
@@ -1603,7 +1641,9 @@
     // backend is down when the page loads, the next poll will reconnect and
     // repopulate the display instead of requiring a reload/restart.
     startPolling();
-    refreshAll(true);
+    startSlowPolling();
+    refreshFast(true);
+    scheduleBackgroundLoad();
   });
 
   winBtns.forEach(function (b) {
@@ -1611,22 +1651,64 @@
   });
 
   var POLL_MS = 30 * 1000;
+  var SLOW_POLL_MS = 10 * 60 * 1000;
   var pollTimer = null;
+  var slowTimer = null;
+  var _backgroundStarted = false;
+
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(function () {
       if (document.hidden) return;
-      if (isUnlocked()) refreshAll();
+      if (isUnlocked()) refreshFast();
     }, POLL_MS);
   }
   function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+  function startSlowPolling() {
+    stopSlowPolling();
+    slowTimer = setInterval(function () {
+      if (document.hidden) return;
+      if (!isUnlocked()) return;
+      ensureLifelist();
+      ensureFirstSeen();
+    }, SLOW_POLL_MS);
+  }
+  function stopSlowPolling() { if (slowTimer) { clearInterval(slowTimer); slowTimer = null; } }
+
+  // Load the all-time data after the collage has painted so the first screen
+  // never waits on the expensive upstream queries.
+  function scheduleBackgroundLoad() {
+    if (_backgroundStarted || !isUnlocked()) return;
+    _backgroundStarted = true;
+    var run = function () {
+      if (!isUnlocked()) return;
+      ensureLifelist(true);
+      ensureFirstSeen();
+      ensureHeatmap();
+    };
+    if (window.requestIdleCallback) {
+      window.requestIdleCallback(run, { timeout: 2000 });
+    } else {
+      setTimeout(run, 350);
+    }
+  }
+
   function resumeAndRefresh() {
     startPolling();
-    if (isUnlocked()) refreshAll();
+    startSlowPolling();
+    if (isUnlocked()) {
+      refreshFast();
+      // Retry or refresh anything that went stale while the page was hidden.
+      if (!cacheFresh('/api/v2/analytics/species/summary', SLOW_TTL_MS)) ensureLifelist(true);
+      if (!cacheFresh('/api/v2/analytics/species/detections/new?limit=10', SLOW_TTL_MS)) ensureFirstSeen();
+      if (!LOAD.heatmap) ensureHeatmap();
+    }
   }
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       stopPolling();
+      stopSlowPolling();
     } else {
       resumeAndRefresh();
     }
@@ -1800,6 +1882,10 @@
     var img = document.getElementById('modalImg');
     var poseToggle = document.getElementById('modalPoseToggle');
     var poseBtns = [].slice.call(poseToggle.querySelectorAll('button'));
+    ensureEbirdCodes().then(function () {
+      var el = document.getElementById('modalEbird');
+      if (el) el.href = ebirdUrl(sci);
+    });
 
     poseToggle.removeAttribute('data-unavailable');
     poseBtns.forEach(function (b) {

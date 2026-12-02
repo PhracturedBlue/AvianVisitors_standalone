@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -13,7 +14,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -23,6 +26,7 @@ var (
 	jwtSecret    []byte
 	authPassword string
 	jwtDebug     bool
+	upstreamLog  bool
 )
 
 func main() {
@@ -31,6 +35,7 @@ func main() {
 	staticDir := getEnv("STATIC_DIR", ".")
 	authPassword = getEnv("BASIC_AUTH_PASS", "")
 	jwtDebug = getEnv("JWT_DEBUG", "") == "true"
+	upstreamLog = boolEnv("UPSTREAM_LOG")
 	secret := getEnv("JWT_SECRET", "")
 
 	if secret == "" {
@@ -51,7 +56,7 @@ func main() {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	// Give the backend connection sane timeouts.  Without these a dead or
 	// unreachable backend can leave proxied requests hanging indefinitely.
-	proxy.Transport = &http.Transport{
+	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
@@ -61,6 +66,11 @@ func main() {
 		ExpectContinueTimeout: 1 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 	}
+	var rt http.RoundTripper = transport
+	if upstreamLog {
+		rt = &loggingRoundTripper{next: transport}
+	}
+	proxy.Transport = rt
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		// The client went away (browser cancel, tunnel closed, etc.).  There is
 		// nobody to write a response to, and retrying is pointless.
@@ -167,6 +177,9 @@ func main() {
 
 	log.Printf("Serving static files from %s", absDir)
 	log.Printf("Proxying /api/* to %s", backendURL)
+	if upstreamLog {
+		log.Printf("Upstream request logging enabled (UPSTREAM_LOG=true)")
+	}
 	log.Printf("Listening on Unix socket: %s", socketPath)
 
 	go func() {
@@ -196,6 +209,103 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// boolEnv parses a boolean environment variable. Unset or invalid values are
+// treated as false so logging stays off unless explicitly enabled.
+func boolEnv(key string) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Printf("Warning: invalid %s=%q (want true/false), treating as false", key, v)
+		return false
+	}
+	return b
+}
+
+// loggingRoundTripper logs one line per request sent to the upstream backend.
+// ttfb is the time until response headers arrive; total is the time until the
+// response body has been fully read (or closed by the proxy).
+type loggingRoundTripper struct {
+	next http.RoundTripper
+}
+
+func (t *loggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	resp, err := t.next.RoundTrip(req)
+	ttfb := time.Since(start)
+
+	if err != nil {
+		log.Printf("[upstream] %s %s -> error after %s: %v",
+			req.Method, redactURI(req.URL), ttfb.Round(time.Millisecond), err)
+		return resp, err
+	}
+
+	length := "-"
+	if resp.ContentLength >= 0 {
+		length = strconv.FormatInt(resp.ContentLength, 10)
+	}
+
+	method, uri := req.Method, redactURI(req.URL)
+	status, proto := resp.StatusCode, resp.Proto
+	if resp.Body != nil {
+		resp.Body = &timedBody{
+			ReadCloser: resp.Body,
+			done: func(n int64) {
+				log.Printf("[upstream] %s %s -> %d (%s) ttfb=%s total=%s len=%s body=%d",
+					method, uri, status, proto,
+					ttfb.Round(time.Millisecond),
+					time.Since(start).Round(time.Millisecond),
+					length, n)
+			},
+		}
+	}
+	return resp, nil
+}
+
+// timedBody reports how long it took to consume an upstream response body.
+type timedBody struct {
+	io.ReadCloser
+	once sync.Once
+	done func(int64)
+	n    int64
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	if err == io.EOF {
+		b.finish()
+	}
+	return n, err
+}
+
+func (b *timedBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.finish()
+	return err
+}
+
+func (b *timedBody) finish() {
+	b.once.Do(func() { b.done(b.n) })
+}
+
+// redactURI returns the request URI with any token query parameter hidden.
+func redactURI(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if !u.Query().Has("token") {
+		return u.RequestURI()
+	}
+	redacted := *u
+	q := redacted.Query()
+	q.Set("token", "redacted")
+	redacted.RawQuery = q.Encode()
+	return redacted.RequestURI()
 }
 
 func jwtMiddleware(next http.Handler) http.Handler {

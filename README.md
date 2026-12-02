@@ -34,6 +34,9 @@ SECRET=hunter2 BIRDNET_GO_URL=http://localhost:8080 ./birdnet-collage-server
 
 # Also expose TCP for local testing:
 SECRET=hunter2 BIRDNET_GO_URL=http://localhost:8080 LISTEN_TCP=:8080 ./birdnet-collage-server
+
+# Log every proxied upstream request (method, path, status, timings):
+SECRET=hunter2 BIRDNET_GO_URL=http://localhost:8080 UPSTREAM_LOG=true ./birdnet-collage-server
 ```
 
 | Env var | Default | Purpose |
@@ -43,6 +46,7 @@ SECRET=hunter2 BIRDNET_GO_URL=http://localhost:8080 LISTEN_TCP=:8080 ./birdnet-c
 | `SECRET` | *(empty = no auth)* | Shared secret for API access |
 | `STATIC_DIR` | `.` | Frontend static files directory |
 | `LISTEN_TCP` | *(empty = off)* | Optional TCP `host:port` for testing |
+| `UPSTREAM_LOG` | `false` | Log method, path, status, TTFB, total time and bytes for every proxied `/api/*` request |
 
 ### 4. Cloudflare Tunnel
 
